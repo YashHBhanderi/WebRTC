@@ -246,6 +246,9 @@ defineRoute({
         externalUserRef: S.string({ optional: true, min: 1, max: 200 }),
         scopes: S.array(S.enum(ALL_SCOPES), { optional: true, max: ALL_SCOPES.length }),
         ttlSeconds: S.int({ optional: true, min: 60, max: 3600 }),
+        // Optional: bind the token to one of the user's devices (same id on every token for that device),
+        // so a reconnect or page reload of that device keeps its call instead of counting as another device
+        deviceId: S.string({ optional: true, min: 8, max: 64 }),
     }),
     response: S.doc({ type: "object", properties: { accessToken: { type: "string" }, tokenType: { type: "string", enum: ["Bearer"] }, expiresIn: { type: "integer" }, expiresAt: { type: "string" }, scopes: { type: "array", items: { type: "string" } }, tokenId: { type: "string" }, tenantId: { type: "string", nullable: true } } }),
     handler: ({ appAuth, body }) => issueToken(appAuth!, body),

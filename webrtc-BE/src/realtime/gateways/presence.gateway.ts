@@ -10,8 +10,15 @@ import meetingControls from "../../services/meeting-controls.service";
 import { publicMessage } from "../../utils/errors";
 import { safeError } from "../../utils/safe-log";
 
-/** Grace period: socket.io reconnects often mid-call; don't kill media immediately. */
-const CALL_RECONNECT_GRACE_MS = 12_000;
+/**
+ * Grace period: socket.io reconnects often mid-call; don't kill media immediately. Phones need more
+ * than a few seconds (screen lock, switching Wi-Fi to mobile data), so the default is 30 s;
+ * CALL_RECONNECT_GRACE_MS (5-300 s) overrides it.
+ */
+const CALL_RECONNECT_GRACE_MS = (() => {
+    const n = Number(process.env.CALL_RECONNECT_GRACE_MS);
+    return Number.isFinite(n) && n >= 5_000 ? Math.min(300_000, Math.floor(n)) : 30_000;
+})();
 
 /**
  * Connection bookkeeping: socket registry, online/offline presence, and call cleanup when a

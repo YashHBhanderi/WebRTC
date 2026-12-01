@@ -12,7 +12,7 @@ import { ALL_SCOPES, APP_SCOPES, UNAVAILABLE_SCOPES, isScope } from "./scopes";
 import { revokeAppDevices } from "../e2ee/e2ee.service";
 import { createAuthorizationCode, revokeRefreshTokens } from "./oauth.service";
 import { forgetAppOrigins } from "./origins";
-import { AppTokenClaims, AppTokenError, defaultTtlSeconds, maxTtlSeconds, signAppToken, verifyAppTokenSignature } from "./tokens";
+import { AppTokenClaims, AppTokenError, defaultTtlSeconds, maxTtlSeconds, signAppToken, verifyAppTokenSignature, DEVICE_ID_PATTERN } from "./tokens";
 
 /**
  * Developer platform rules (see docs/security/developer-platform-security.md).
@@ -633,7 +633,7 @@ export async function revokeMyGrant(ctx: RequestContext, grantId: string) {
  * The developer's backend (app credential) asks for a token for ONE user who granted the app.
  * It identifies the user by SpreeWe user id or by the externalUserRef the user consented with.
  */
-export async function issueToken(auth: { app: IDeveloperApp; credential: IAppCredential }, input: { userId?: string; externalUserRef?: string; scopes?: string[]; ttlSeconds?: number }) {
+export async function issueToken(auth: { app: IDeveloperApp; credential: IAppCredential }, input: { userId?: string; externalUserRef?: string; scopes?: string[]; ttlSeconds?: number; deviceId?: string }) {
     return mintUserToken(auth.app, input);
 }
 
@@ -641,8 +641,9 @@ export async function issueToken(auth: { app: IDeveloperApp; credential: IAppCre
  * A user token for one user who granted the app (server exchange and OAuth alike): the grant must be
  * active, scopes are within grant ∩ app, the user and (workspace apps) their membership are checked.
  */
-export async function mintUserToken(app: IDeveloperApp, input: { userId?: string; externalUserRef?: string; scopes?: string[]; ttlSeconds?: number }) {
+export async function mintUserToken(app: IDeveloperApp, input: { userId?: string; externalUserRef?: string; scopes?: string[]; ttlSeconds?: number; deviceId?: string }) {
     if (!!input.userId === !!input.externalUserRef) throw new AppError("Send exactly one of userId or externalUserRef");
+    if (input.deviceId !== undefined && !DEVICE_ID_PATTERN.test(input.deviceId)) throw new AppError("deviceId must be 8-64 letters, digits, '_' or '-'");
     const filter: Record<string, unknown> = { appId: app._id, status: "active" };
     if (input.userId) filter.userId = oid(input.userId);
     else filter.externalUserRef = input.externalUserRef;
@@ -665,6 +666,7 @@ export async function mintUserToken(app: IDeveloperApp, input: { userId?: string
     if (!Number.isInteger(ttl) || ttl < 60 || ttl > maxTtlSeconds()) throw new AppError(`ttlSeconds must be between 60 and ${maxTtlSeconds()}`);
     const { token, claims } = signAppToken({
         sub: String(grant.userId), app: String(app._id), env: app.environment, tid, scp: requested, tv: app.tokenVersion, gid: String(grant._id), gv: grant.version,
+        ...(input.deviceId ? { dev: input.deviceId } : {}),
     }, ttl);
     recordUsage(String(app._id), "tokensIssued");
     void sys(() => AppGrant.updateOne({ _id: grant._id }, { $set: { lastUsedAt: new Date() } }), "app-token").catch(() => undefined);

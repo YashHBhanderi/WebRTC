@@ -32,7 +32,15 @@ export interface AppTokenClaims {
     /** Grant id + version at issue time */
     gid: string;
     gv: number;
+    /**
+     * Optional device the app's backend issued this token for (stable across reconnects and page
+     * reloads of that device). Realtime uses it to recognise the same device coming back.
+     */
+    dev?: string;
 }
+
+/** Device ids an app may bind a token to: 8-64 letters, digits, "_" or "-" */
+export const DEVICE_ID_PATTERN = /^[\w-]{8,64}$/;
 
 let ephemeral: string | null = null;
 
@@ -65,6 +73,7 @@ export function signAppToken(claims: Omit<AppTokenClaims, "iss" | "aud" | "iat" 
     const iat = Math.floor(nowMs / 1000);
     const full: AppTokenClaims = {
         ...claims,
+        ...(claims.dev ? { dev: claims.dev } : {}),
         iss: TOKEN_ISSUER,
         aud: audienceFor(claims.app),
         iat,
@@ -146,5 +155,6 @@ export function verifyAppTokenSignature(token: string, nowMs = Date.now()): AppT
     if (claims.iat > now + CLOCK_SKEW_S) throw new AppTokenError("not-yet-valid");
     if (claims.exp <= now) throw new AppTokenError("expired");
     if (claims.exp - claims.iat > maxTtlSeconds()) throw new AppTokenError("lifetime");
+    if (claims.dev !== undefined && (typeof claims.dev !== "string" || !DEVICE_ID_PATTERN.test(claims.dev))) throw new AppTokenError("claims");
     return claims as AppTokenClaims;
 }

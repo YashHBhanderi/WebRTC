@@ -67,6 +67,8 @@ export function isScope(value: unknown): value is AppScope {
  * The handlers are the same as for SpreeWe's own clients, with the same membership / role checks.
  */
 export const SOCKET_EVENT_SCOPES: Record<string, AppScope> = {
+    // connection: replace the token of a live connection before it expires (no reconnect)
+    "auth:refresh": "realtime:connect",
     // conversations & rooms
     joinConversation: "messages:read",
     typing: "messages:read",

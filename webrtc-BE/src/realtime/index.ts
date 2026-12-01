@@ -4,7 +4,7 @@ import { authConfig, isAuthConfigured } from "../config/auth";
 import { resolveLocalUserId } from "../services/identity.service";
 import { AuthedSocket, addAppSocket, createIo, installAppRoomShadows, removeAppSocket, socketContexts, useAppRooms } from "./io";
 import { userRoom } from "./cluster";
-import { looksLikeAppToken, tokenRejection, verifyAppTokenSignature } from "../developer/tokens";
+import { DEVICE_ID_PATTERN, looksLikeAppToken, tokenRejection, verifyAppTokenSignature } from "../developer/tokens";
 import { consumeMessageQuota, recordUsage, verifyUserToken } from "../developer/app.service";
 import { isActiveAppDevice } from "../e2ee/e2ee.service";
 import { SOCKET_EVENT_SCOPES } from "../developer/scopes";
@@ -62,11 +62,13 @@ export function startRealtime(server: http.Server, corsOrigin: string[] | "*") {
                 if (!ctx.app!.scopes.includes("realtime:connect")) {
                     return next(new Error("The token lacks the realtime:connect scope"));
                 }
+                const claims = verifyAppTokenSignature(token);
                 socket.data.userId = ctx.userId;
                 socket.data.ctx = ctx;
-                socket.data.deviceId = socket.id;
+                socket.data.deviceId = appDeviceId(socket, ctx.app!.appId, claims.dev);
                 (socket.data as any).appToken = token;
-                (socket.data as any).appTokenExp = verifyAppTokenSignature(token).exp;
+                (socket.data as any).appTokenExp = claims.exp;
+                (socket.data as any).appTokenDev = claims.dev ?? null;
                 return next();
             } catch (error) {
                 const rejection = tokenRejection(error, origin);
@@ -151,6 +153,19 @@ export function startRealtime(server: http.Server, corsOrigin: string[] | "*") {
 
 // ------------------------------------------------------------------ developer-app sockets
 
+/**
+ * Device of an app socket. The device the app's backend bound the token to (`dev` claim), else the
+ * id the client sends in the handshake (`auth.deviceId`), else this socket. Namespaced per app so
+ * an app can never claim another app's (or a SpreeWe client's) device. A stable id lets a reconnect
+ * or a page reload of the same device keep its call session (the media peer is rebound) instead of
+ * counting as another device that has to take the call over.
+ */
+function appDeviceId(socket: AuthedSocket, appId: string, dev: string | undefined): string {
+    const fromClient = socket.handshake.auth?.deviceId;
+    const id = dev || (typeof fromClient === "string" && DEVICE_ID_PATTERN.test(fromClient) ? fromClient : null);
+    return id ? `app:${appId}:${id}` : socket.id;
+}
+
 const MAX_SOCKETS_PER_APP_USER = 5;
 const appConnections = new Map<string, number>();
 
@@ -174,10 +189,40 @@ function setUpAppSocket(socket: AuthedSocket, ctx: AuthedSocket["data"]["ctx"]):
     appConnections.set(userKey, userCount + 1);
     addAppSocket(ctx.userId, socket.id);
     recordUsage(app.appId, "socketConnections");
-    const expiresInMs = (((socket.data as any).appTokenExp as number) * 1000) - Date.now();
-    const expiry = setTimeout(() => socket.disconnect(true), Math.max(0, expiresInMs));
+    // The connection lives as long as its token. Clients replace the token in place before it
+    // expires ("auth:refresh", below) so a call is never interrupted; a socket that does not is
+    // closed at expiry and reconnects with a fresh token (same device: its call continues).
+    let expiry: ReturnType<typeof setTimeout> | null = null;
+    const armExpiry = () => {
+        if (expiry) clearTimeout(expiry);
+        const expiresInMs = (((socket.data as any).appTokenExp as number) * 1000) - Date.now();
+        expiry = setTimeout(() => socket.disconnect(true), Math.max(0, expiresInMs));
+    };
+    armExpiry();
+    socket.on("auth:refresh", async (payload: { token?: unknown } = {}, callback?: (r: any) => void) => {
+        const reply = typeof callback === "function" ? callback : () => undefined;
+        const token = payload?.token;
+        if (typeof token !== "string" || !looksLikeAppToken(token)) return reply({ error: "Invalid token" });
+        try {
+            const origin = typeof socket.handshake.headers.origin === "string" ? socket.handshake.headers.origin : null;
+            const next = await verifyUserToken(token, { origin });
+            const claims = verifyAppTokenSignature(token);
+            // Same user, same app, same device, same permissions: only the lifetime moves
+            const sameScopes = next.app!.scopes.length === app.scopes.length && next.app!.scopes.every((s) => app.scopes.includes(s));
+            if (String(next.userId) !== String(ctx.userId) || next.app!.appId !== app.appId || !sameScopes
+                || (claims.dev ?? null) !== ((socket.data as any).appTokenDev ?? null)) {
+                return reply({ error: "The new token is for another user, app, device or set of scopes" });
+            }
+            (socket.data as any).appToken = token;
+            (socket.data as any).appTokenExp = claims.exp;
+            armExpiry();
+            reply({ ok: true, expiresAt: new Date(claims.exp * 1000).toISOString() });
+        } catch (error) {
+            reply({ error: tokenRejection(error, null).message });
+        }
+    });
     socket.on("disconnect", () => {
-        clearTimeout(expiry);
+        if (expiry) clearTimeout(expiry);
         removeAppSocket(ctx.userId, socket.id);
         // A call this socket took part in: same cleanup as for SpreeWe clients (after the reconnect grace)
         releaseScreenSharesOfSocket(socket.id, ctx.userId);
