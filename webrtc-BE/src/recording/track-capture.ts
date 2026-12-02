@@ -138,6 +138,10 @@ export async function captureProducer(
         let stopping = false;
         ffmpeg.stderr.on("data", (chunk) => console.warn(`[recording] ffmpeg(${name}): ${String(chunk).trim()}`));
         ffmpeg.on("error", (error) => console.error(`[recording] ffmpeg(${name}) could not start:`, error.message));
+        // Writing "q" to an ffmpeg whose input already closed (it exits by itself when its RTP input times out)
+        // emits an asynchronous EPIPE / write-after-end error on stdin. Unhandled, that error killed the whole
+        // server process - and with it every call on it (seen 10-17 min into recorded calls).
+        ffmpeg.stdin.on("error", (error) => console.warn(`[recording] ffmpeg(${name}) stdin: ${error.message}`));
         ffmpeg.on("exit", (code) => {
             if (!stopping) {
                 onUnexpectedExit(code);
@@ -158,12 +162,15 @@ export async function captureProducer(
         }
 
         const proc = ffmpeg;
+        let stopped: Promise<void> | null = null;
         return {
             file,
             get firstPacketAt() {
                 return firstPacketAt;
             },
-            stop: async () => {
+            // Idempotent: a track can be stopped twice (participant left + recording stopped); the second call
+            // waits for the first instead of writing to the closed stdin again
+            stop: () => stopped ?? (stopped = (async () => {
                 stopping = true;
                 if (keyframeTimer) {
                     clearInterval(keyframeTimer);
@@ -185,15 +192,19 @@ export async function captureProducer(
                         resolve();
                     });
                     try {
-                        proc.stdin.write("q");
-                        proc.stdin.end();
+                        if (proc.stdin.writable && !proc.stdin.writableEnded && !proc.stdin.destroyed) {
+                            proc.stdin.write("q");
+                            proc.stdin.end();
+                        } else {
+                            proc.kill();
+                        }
                     } catch {
                         proc.kill();
                     }
                 });
                 releasePorts(ports);
                 await fs.promises.rm(sdpPath, { force: true }).catch(() => undefined);
-            },
+            })()),
         };
     } catch (error) {
         if (keyframeTimer) {
