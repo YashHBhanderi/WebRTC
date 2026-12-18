@@ -1,9 +1,10 @@
 import { Injectable, Injector, NgZone } from '@angular/core';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { HttpClient, HttpContext, HttpHeaders } from '@angular/common/http';
 import { BehaviorSubject, Subject, firstValueFrom } from 'rxjs';
 import { environment } from 'src/environments/environment';
 import { deviceFor, forgetDevice, saveAck } from './key-vault';
 import { decryptFile } from './attachment-crypto';
+import { RAW_ERRORS, SKIP_ERROR_TOAST } from '../interceptors/error.interceptor';
 import type * as SdkTypes from '@matrix-org/matrix-sdk-crypto-wasm';
 
 /**
@@ -364,19 +365,48 @@ export class E2eeService {
       msg.fileSize = file.size;
       msg.mimeType = file.mimeType;
       if (!msg.e2eeCipherUrl) msg.e2eeCipherUrl = msg.fileUrl || msg.downloadUrl;
-      if (msg.e2eeCipherUrl && !msg.e2eeObjectUrl) {
+      if ((msg._id || msg.e2eeCipherUrl) && !msg.e2eeObjectUrl) {
         try {
-          const res = await fetch(msg.e2eeCipherUrl);
-          if (!res.ok) throw new Error(String(res.status));
-          const blob = await decryptFile(await res.arrayBuffer(), file);
+          const blob = await decryptFile(await this.downloadCiphertext(msg), file);
           msg.e2eeObjectUrl = URL.createObjectURL(blob);
-        } catch {
+          msg.e2eeFileError = undefined;
+        } catch (error) {
+          console.warn('[e2ee] attachment failed:', (error as Error)?.message || error);
           msg.e2eeFileError = "This attachment couldn't be downloaded or decrypted.";
         }
       }
       msg.fileUrl = msg.thumbnailUrl = msg.downloadUrl = msg.e2eeObjectUrl || '';
     }
     return m;
+  }
+
+  /**
+   * Ciphertext of a message's attachment. Downloaded through the API (GET /v1/messages/:id/attachment),
+   * which streams it from storage with the session token: same origin as the app, so it doesn't depend
+   * on the storage bucket allowing this site (CORS). A browser fetch of the pre-signed S3 link is
+   * refused when the bucket has no CORS rule for the app's origin, while the mobile app (no CORS) works.
+   * The pre-signed link stays as a fallback.
+   */
+  private async downloadCiphertext(msg: { _id?: unknown; e2eeCipherUrl?: string }): Promise<ArrayBuffer> {
+    const id = String(msg._id || '');
+    if (/^[a-f\d]{24}$/i.test(id)) {
+      try {
+        return await firstValueFrom(
+          this.http.get(`${environment.apiUrl}/v1/messages/${id}/attachment`, {
+            headers: this.headers(),
+            responseType: 'arraybuffer',
+            context: new HttpContext().set(SKIP_ERROR_TOAST, true).set(RAW_ERRORS, true),
+          }),
+        );
+      } catch (error) {
+        if (!msg.e2eeCipherUrl) throw error;
+        console.warn('[e2ee] attachment via API failed, trying the storage link:', (error as any)?.status ?? error);
+      }
+    }
+    if (!msg.e2eeCipherUrl) throw new Error('no attachment link');
+    const res = await fetch(msg.e2eeCipherUrl);
+    if (!res.ok) throw new Error(`storage link ${res.status}`);
+    return res.arrayBuffer();
   }
 
   /**
