@@ -48,6 +48,10 @@ export interface Decrypted {
   warning?: string;
 }
 
+/** Attachments up to this size download as soon as their message is shown; larger ones on request. */
+const AUTO_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+const ATTACHMENT_CONCURRENCY = 3;
+
 export type E2eeStatus = 'idle' | 'starting' | 'ready' | 'unsupported' | 'error';
 
 @Injectable({ providedIn: 'root' })
@@ -55,9 +59,16 @@ export class E2eeService {
   readonly status$ = new BehaviorSubject<E2eeStatus>('idle');
   /** New room keys may have arrived: views re-try messages that were 'pending' */
   readonly keysChanged$ = new Subject<void>();
+  /** An attachment finished loading (or failed): id of the message, so its bubble can redraw */
+  readonly attachmentChanged$ = new Subject<string>();
   statusMessage = '';
 
   private sdk: typeof SdkTypes | null = null;
+  /** Decrypted attachments of this tab, by message id (object URLs) */
+  private attachmentUrls = new Map<string, string>();
+  private attachmentJobs = new Map<string, Promise<string>>();
+  private attachmentQueue: (() => Promise<void>)[] = [];
+  private attachmentsRunning = 0;
   private machine: SdkTypes.OlmMachine | null = null;
   private userId = '';
   private deviceId = '';
@@ -339,7 +350,7 @@ export class E2eeService {
    * local object URL; the ciphertext link is kept for forwarding), state and trust warning. Messages
    * without `e2ee` (from before encryption, calls, system) are left as they are.
    */
-  async reveal<T extends Record<string, any>>(m: T, conversationId?: string): Promise<T> {
+  async reveal<T extends Record<string, any>>(m: T, conversationId?: string, opts: { attachments?: boolean } = {}): Promise<T> {
     const msg = m as any;
     // A quoted reply carries its own ciphertext: the quote is decrypted like the message itself
     const quoted = msg?.replyTo;
@@ -364,20 +375,86 @@ export class E2eeService {
       msg.fileName = file.name;
       msg.fileSize = file.size;
       msg.mimeType = file.mimeType;
-      if (!msg.e2eeCipherUrl) msg.e2eeCipherUrl = msg.fileUrl || msg.downloadUrl;
-      if ((msg._id || msg.e2eeCipherUrl) && !msg.e2eeObjectUrl) {
-        try {
-          const blob = await decryptFile(await this.downloadCiphertext(msg), file);
-          msg.e2eeObjectUrl = URL.createObjectURL(blob);
-          msg.e2eeFileError = undefined;
-        } catch (error) {
-          console.warn('[e2ee] attachment failed:', (error as Error)?.message || error);
-          msg.e2eeFileError = "This attachment couldn't be downloaded or decrypted.";
-        }
+      if (!msg.e2eeCipherUrl && msg.fileUrl && !/^blob:/.test(msg.fileUrl)) msg.e2eeCipherUrl = msg.fileUrl || msg.downloadUrl;
+      // Already downloaded in this tab (same message shown again, chat reopened): reuse it
+      const known = msg.e2eeObjectUrl || this.attachmentUrls.get(String(msg._id || ''));
+      if (known) {
+        msg.e2eeObjectUrl = known;
+        msg.e2eeFileState = 'ready';
+      } else if (!msg.e2eeFileState || msg.e2eeFileState === 'idle') {
+        msg.e2eeFileState = 'idle';
+        // The message shows at once; the file is fetched in the background (small files only, the
+        // rest when the user asks), so a chat full of media no longer waits for every download
+        if (opts.attachments !== false && file.size <= AUTO_DOWNLOAD_BYTES) void this.loadAttachment(msg);
       }
       msg.fileUrl = msg.thumbnailUrl = msg.downloadUrl = msg.e2eeObjectUrl || '';
     }
     return m;
+  }
+
+  /**
+   * Download and decrypt a revealed message's attachment, then point its fields at the local copy.
+   * Runs in the background with a few downloads at a time (newest requested first); safe to call
+   * again (a running or finished download is reused). Views redraw on attachmentChanged$.
+   */
+  loadAttachment(m: Record<string, any>): Promise<void> {
+    const msg = m as any;
+    const file = msg?.e2eeFile;
+    if (!file || msg.e2eeFileState === 'ready') return Promise.resolve();
+    const id = String(msg._id || msg.e2eeCipherUrl || '');
+    const known = this.attachmentUrls.get(id);
+    if (known) {
+      this.applyAttachment(msg, known);
+      return Promise.resolve();
+    }
+    msg.e2eeFileState = 'loading';
+    msg.e2eeFileError = undefined;
+    let job = this.attachmentJobs.get(id);
+    if (!job) {
+      job = this.limited(async () => {
+        const blob = await decryptFile(await this.downloadCiphertext(msg), file);
+        const url = URL.createObjectURL(blob);
+        if (msg._id) this.attachmentUrls.set(id, url);
+        return url;
+      }).finally(() => this.attachmentJobs.delete(id));
+      this.attachmentJobs.set(id, job);
+    }
+    return job.then(
+      (url) => this.applyAttachment(msg, url),
+      (error) => {
+        console.warn('[e2ee] attachment failed:', (error as Error)?.message || error);
+        msg.e2eeFileState = 'failed';
+        msg.e2eeFileError = "This attachment couldn't be downloaded or decrypted.";
+        this.zone.run(() => this.attachmentChanged$.next(String(msg._id || '')));
+      },
+    );
+  }
+
+  private applyAttachment(msg: any, url: string): void {
+    msg.e2eeObjectUrl = url;
+    msg.e2eeFileState = 'ready';
+    msg.e2eeFileError = undefined;
+    msg.fileUrl = msg.thumbnailUrl = msg.downloadUrl = url;
+    this.zone.run(() => this.attachmentChanged$.next(String(msg._id || '')));
+  }
+
+  /** At most ATTACHMENT_CONCURRENCY downloads at once; the latest request goes first (newest messages). */
+  private limited<T>(run: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.attachmentQueue.push(() => run().then(resolve, reject));
+      this.drainAttachments();
+    });
+  }
+
+  private drainAttachments(): void {
+    while (this.attachmentsRunning < ATTACHMENT_CONCURRENCY && this.attachmentQueue.length) {
+      const next = this.attachmentQueue.pop()!;
+      this.attachmentsRunning++;
+      void next().finally(() => {
+        this.attachmentsRunning--;
+        this.drainAttachments();
+      });
+    }
   }
 
   /**
@@ -387,7 +464,7 @@ export class E2eeService {
    * refused when the bucket has no CORS rule for the app's origin, while the mobile app (no CORS) works.
    * The pre-signed link stays as a fallback.
    */
-  private async downloadCiphertext(msg: { _id?: unknown; e2eeCipherUrl?: string }): Promise<ArrayBuffer> {
+  async downloadCiphertext(msg: { _id?: unknown; e2eeCipherUrl?: string }): Promise<ArrayBuffer> {
     const id = String(msg._id || '');
     if (/^[a-f\d]{24}$/i.test(id)) {
       try {

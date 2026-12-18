@@ -52,7 +52,7 @@
       </button>
 
       <div class="bubble__media-wrap" *ngIf="message.type === 'image'">
-        <button type="button" class="bubble__media" (click)="openFile('image')" aria-label="Open image">
+        <button type="button" class="bubble__media" *ngIf="!attachmentState; else attachmentPending" (click)="openFile('image')" aria-label="Open image">
           <img [src]="mediaPoster" alt="Shared image" loading="lazy" />
         </button>
         <div class="bubble__media-overlay">
@@ -68,7 +68,8 @@
       </div>
 
       <div class="bubble__media-wrap" *ngIf="message.type === 'video'" [class.is-playing]="videoPlaying">
-        <div class="bubble__media">
+        <ng-container *ngTemplateOutlet="attachmentState ? attachmentPending : null"></ng-container>
+        <div class="bubble__media" *ngIf="!attachmentState">
           <video #clip
             [attr.poster]="mediaPoster || null"
             [src]="message.fileUrl"
@@ -95,7 +96,8 @@
         </div>
       </div>
       <div class="bubble__file-row" *ngIf="message.type === 'audio'">
-        <audio class="bubble__audio" controls preload="metadata">
+        <ng-container *ngTemplateOutlet="attachmentState ? attachmentPending : null"></ng-container>
+        <audio class="bubble__audio" controls preload="metadata" *ngIf="!attachmentState">
           <source [src]="message.fileUrl" />
         </audio>
         <a *ngIf="downloadHref" class="bubble__download" [href]="downloadHref" [attr.target]="downloadTarget"
@@ -114,6 +116,7 @@
           </span>
         </div>
         <div class="doc-card__actions">
+          <ng-container *ngTemplateOutlet="attachmentState ? attachmentPending : null"></ng-container>
           <button type="button" class="doc-card__btn" *ngIf="message.type === 'pdf'" (click)="openFile('pdf')">
             <i class="ti ti-eye" aria-hidden="true"></i>Quick preview
           </button>
@@ -146,6 +149,19 @@
         <span class="bubble__spacer" *ngIf="!footRow" [class.bubble__spacer--tick]="showTicks" aria-hidden="true"></span>
       </p>
       <ng-template #metaRow><div class="bubble__meta-row" *ngIf="!footRow" aria-hidden="true"></div></ng-template>
+      <ng-template #attachmentPending>
+        <span class="att-pending" [class.att-pending--block]="message.type === 'image' || message.type === 'video'">
+          <ng-container *ngIf="attachmentState === 'loading'">
+            <i class="ti ti-loader-2 att-pending__spin" aria-hidden="true"></i><span>Loading {{ message.fileSize ? (message.fileSize | fileSize) : '' }}…</span>
+          </ng-container>
+          <button *ngIf="attachmentState === 'idle'" type="button" class="att-pending__btn" (click)="loadAttachment($event)">
+            <i class="ti ti-download" aria-hidden="true"></i>Load {{ message.fileSize ? (message.fileSize | fileSize) : 'file' }}
+          </button>
+          <button *ngIf="attachmentState === 'failed'" type="button" class="att-pending__btn" (click)="loadAttachment($event)">
+            <i class="ti ti-refresh" aria-hidden="true"></i>Try again
+          </button>
+        </span>
+      </ng-template>
       <div class="bubble__e2ee" *ngIf="$any(message).e2ee && ($any(message).e2eeState !== 'ok' || $any(message).e2eeFileError)" role="note">
         <i class="ti" [class.ti-lock-exclamation]="$any(message).e2eeState !== 'pending'" [class.ti-clock]="$any(message).e2eeState === 'pending'" aria-hidden="true"></i>
         {{ $any(message).e2eeState === 'pending' ? 'Encrypted: waiting for the key from the sender\'s device' : ($any(message).e2eeFileError || 'Encrypted: this message can\'t be decrypted on this device') }}

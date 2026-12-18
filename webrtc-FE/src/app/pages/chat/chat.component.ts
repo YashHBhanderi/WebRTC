@@ -1886,10 +1886,10 @@ export class ChatComponent implements OnInit, AfterViewInit, DoCheck, OnDestroy 
     try {
       const secure: SecureContent = { text: source.content || '', forwardedFrom: source.forwardedFrom || this.forwardOriginName(source) };
       const payload: any = { user: this.sender.currentUserPayload(), conversationId: target.conversationId, content: '', type: source.type };
-      if (source.e2eeFile && source.e2eeCipherUrl) {
-        const res = await fetch(source.e2eeCipherUrl);
-        if (!res.ok) throw new Error('download');
-        const uploaded = await firstValueFrom(this.socketService.uploadEncrypted(await res.blob(), target.conversationId, source.type));
+      if (source.e2eeFile && (source._id || source.e2eeCipherUrl)) {
+        // Through the API (same origin), like viewing: the storage link isn't readable from the browser
+        const cipher = await this.e2ee.downloadCiphertext(source);
+        const uploaded = await firstValueFrom(this.socketService.uploadEncrypted(new Blob([cipher], { type: 'application/octet-stream' }), target.conversationId, source.type));
         secure.file = { ...source.e2eeFile, storageKey: uploaded.storageKey };
         payload.storageKey = uploaded.storageKey;
       } else if (source.type !== 'text') {
@@ -2097,7 +2097,7 @@ export class ChatComponent implements OnInit, AfterViewInit, DoCheck, OnDestroy 
     const pending = this.messageArray.filter((m: any) => m.e2ee && m.e2eeState !== 'ok');
     for (const m of pending) await this.e2ee.reveal(m as any, String(this.conversationId));
     for (const c of [...this.chatData, ...this.groupChatData] as any[]) {
-      if (c?.lastMessage?.e2ee && c.lastMessage.e2eeState !== 'ok') await this.e2ee.reveal(c.lastMessage, String(c._id));
+      if (c?.lastMessage?.e2ee && c.lastMessage.e2eeState !== 'ok') await this.e2ee.reveal(c.lastMessage, String(c._id), { attachments: false });
     }
     if (pending.length) this.messageArray = [...this.messageArray];
     this.cdr.markForCheck();

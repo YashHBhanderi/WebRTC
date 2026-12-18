@@ -329,6 +329,14 @@ const migrations: Migration[] = [
             return `${replaced.length ? `replaced ${replaced.join(", ")}` : "indexes already current"}; ${apps.modifiedCount} app(s) marked legacy, ${tenants.modifiedCount} tenant(s) marked organization`;
         },
     },
+    {
+        id: "2026-12-18-chat-state-by-conversation",
+        description: "Index conversation_user_states by conversation (chat list read ticks, message receipts)",
+        up: async () => {
+            await ConversationUserState.createIndexes();
+            return "indexes ensured";
+        },
+    },
 ];
 
 export async function runMigrations(): Promise<void> {
