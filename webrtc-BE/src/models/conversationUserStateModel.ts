@@ -37,6 +37,9 @@ const ConversationUserStateSchema = new Schema<IConversationUserState>(
 
 // One state per (user, chat); the userId prefix also serves "all my chat states" in list queries
 ConversationUserStateSchema.index({ userId: 1, conversationId: 1 }, { unique: true });
+// The other members' read / delivery cursors of a chat (chat list ticks, message receipts): without
+// this, every chat in the sidebar scanned the whole collection
+ConversationUserStateSchema.index({ conversationId: 1, userId: 1 });
 
 const ConversationUserState = mongoose.model<IConversationUserState>(
     "ConversationUserState",

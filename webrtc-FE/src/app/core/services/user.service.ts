@@ -84,7 +84,7 @@ export class UserService {
   /** Sidebar previews: the last message of each chat is decrypted like any other. */
   private async revealPreviews<R extends { data?: any[] }>(res: R): Promise<R> {
     for (const c of res?.data || []) {
-      if (c?.lastMessage?.e2ee) await this.e2ee.reveal(c.lastMessage, String(c._id));
+      if (c?.lastMessage?.e2ee) await this.e2ee.reveal(c.lastMessage, String(c._id), { attachments: false });
     }
     return res;
   }
