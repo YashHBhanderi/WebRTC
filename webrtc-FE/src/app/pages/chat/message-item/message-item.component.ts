@@ -18,6 +18,8 @@ import { Placement } from '@ng-bootstrap/ng-bootstrap';
 import { CHAT_CONFIG, ChatConfig } from 'src/app/core/config/chat.config';
 import { ChatMessage, messageHasText } from 'src/app/core/interfaces/chat';
 import { fileIconFor } from '../message-composer/message-composer.component';
+import { E2eeService } from 'src/app/core/crypto/e2ee.service';
+import { Subscription, filter } from 'rxjs';
 
 export interface MediaOpenEvent {
   url: string;
@@ -93,6 +95,7 @@ export class MessageItemComponent implements OnInit, OnChanges, OnDestroy {
   pickerAnchor: HTMLElement | null = null;
   videoPlaying = false;
 
+  private attachmentSub?: Subscription;
   private touchCleanup: (() => void) | null = null;
   private dismissCleanup: (() => void) | null = null;
 
@@ -101,12 +104,17 @@ export class MessageItemComponent implements OnInit, OnChanges, OnDestroy {
     private host: ElementRef<HTMLElement>,
     private zone: NgZone,
     private cdr: ChangeDetectorRef,
+    private e2ee: E2eeService,
   ) {
     this.quickReactions = config.quickReactions.slice(0, 4);
     this.readMoreChars = config.readMoreChars;
   }
 
   ngOnInit(): void {
+    // Encrypted attachments load in the background: redraw this bubble when its file is ready
+    this.attachmentSub = this.e2ee.attachmentChanged$
+      .pipe(filter((id) => !!id && id === String(this.message?._id)))
+      .subscribe(() => this.cdr.markForCheck());
     if (!this.compact) {
       this.bindSwipe();
     }
@@ -123,6 +131,7 @@ export class MessageItemComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.attachmentSub?.unsubscribe();
     this.pauseClip();
     this.touchCleanup?.();
     this.dismissCleanup?.();
@@ -362,7 +371,25 @@ export class MessageItemComponent implements OnInit, OnChanges, OnDestroy {
   openFile(type: string): void {
     if (this.message.fileUrl) {
       this.openMedia.emit({ url: this.message.fileUrl, type, downloadUrl: this.downloadHref || undefined });
+    } else if (this.attachmentState === 'idle' || this.attachmentState === 'failed') {
+      void this.e2ee.loadAttachment(this.message as any).then(() => {
+        if (this.message.fileUrl) this.openMedia.emit({ url: this.message.fileUrl, type, downloadUrl: this.downloadHref || undefined });
+      });
+      this.cdr.markForCheck();
     }
+  }
+
+  /** Encrypted attachment not downloaded yet: idle (large file, on request) / loading / failed. */
+  get attachmentState(): string {
+    const m = this.message as any;
+    return m?.e2eeFile && m.e2eeFileState !== 'ready' ? m.e2eeFileState || 'idle' : '';
+  }
+
+  loadAttachment(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    void this.e2ee.loadAttachment(this.message as any);
+    this.cdr.markForCheck();
   }
 
   /** Center play: watch the clip in the bubble. Overlay play: open the lightbox. */
