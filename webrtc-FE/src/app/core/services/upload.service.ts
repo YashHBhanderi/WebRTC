@@ -31,15 +31,17 @@ export interface UploadJob {
 
 /** Client-side mirror of the server's rules (webrtc-BE file.service MEDIA_RULES) for instant feedback. */
 const MB = 1024 * 1024;
+/** Largest attachment of any kind (server: webrtc-BE file.service MAX_ATTACHMENT_BYTES). */
+const MAX_ATTACHMENT_MB = 1024;
 const RULES: { kind: string; label: string; maxMb: number; test: (f: File, ext: string) => boolean }[] = [
-  { kind: 'image', label: 'Photos', maxMb: 10, test: (f) => /^image\/(jpeg|png|gif|webp)$/.test(f.type) },
-  { kind: 'video', label: 'Videos', maxMb: 100, test: (f) => /^video\/(mp4|webm|quicktime)$/.test(f.type) },
-  { kind: 'audio', label: 'Audio files', maxMb: 25, test: (f) => f.type.startsWith('audio/') },
-  { kind: 'pdf', label: 'PDF files', maxMb: 25, test: (f, ext) => f.type === 'application/pdf' || ext === 'pdf' },
+  { kind: 'image', label: 'Photos', maxMb: MAX_ATTACHMENT_MB, test: (f) => /^image\/(jpeg|png|gif|webp)$/.test(f.type) },
+  { kind: 'video', label: 'Videos', maxMb: MAX_ATTACHMENT_MB, test: (f) => /^video\/(mp4|webm|quicktime)$/.test(f.type) },
+  { kind: 'audio', label: 'Audio files', maxMb: MAX_ATTACHMENT_MB, test: (f) => f.type.startsWith('audio/') },
+  { kind: 'pdf', label: 'PDF files', maxMb: MAX_ATTACHMENT_MB, test: (f, ext) => f.type === 'application/pdf' || ext === 'pdf' },
   {
     kind: 'file',
     label: 'Documents and archives',
-    maxMb: 50,
+    maxMb: MAX_ATTACHMENT_MB,
     test: (_f, ext) => ['zip', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt', 'txt', 'log', 'csv', 'md'].includes(ext),
   },
 ];
@@ -59,7 +61,8 @@ export function validateUpload(file: File): string | null {
     return `${file.name} is empty.`;
   }
   if (file.size > rule.maxMb * MB) {
-    return `${file.name} is too large. ${rule.label} can be up to ${rule.maxMb} MB.`;
+    const limit = rule.maxMb >= 1024 ? `${rule.maxMb / 1024} GB` : `${rule.maxMb} MB`;
+    return `${file.name} is too large. ${rule.label} can be up to ${limit}.`;
   }
   return null;
 }
