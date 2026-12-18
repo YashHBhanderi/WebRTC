@@ -39,6 +39,8 @@ assertProductionSecrets();
 
 const app = createApp(corsOrigin);
 const server = http.createServer(app);
+// Attachments go up to 1 GB: allow slow connections to finish the upload (Node's default is 5 minutes)
+server.requestTimeout = 2 * 60 * 60 * 1000;
 startRealtime(server, corsOrigin);
 installShutdownHandlers({
   server,

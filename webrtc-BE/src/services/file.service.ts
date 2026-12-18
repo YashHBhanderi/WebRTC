@@ -26,6 +26,8 @@ import { AppError, ForbiddenError, NotFoundError } from "../utils/errors";
  */
 
 const MB = 1024 * 1024;
+/** Largest chat attachment of any kind (photo, video, audio, PDF, document). */
+export const MAX_ATTACHMENT_BYTES = 1024 * MB;
 
 export type MediaKind = "image" | "video" | "audio" | "pdf" | "file";
 
@@ -39,21 +41,21 @@ interface KindRule {
 const IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp" };
 
 export const MEDIA_RULES: Record<MediaKind, KindRule> = {
-    image: { folder: "images", maxBytes: 10 * MB, types: IMAGE_TYPES },
-    video: { folder: "videos", maxBytes: 100 * MB, types: { "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov" } },
+    image: { folder: "images", maxBytes: MAX_ATTACHMENT_BYTES, types: IMAGE_TYPES },
+    video: { folder: "videos", maxBytes: MAX_ATTACHMENT_BYTES, types: { "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov" } },
     audio: {
         folder: "audio",
-        maxBytes: 25 * MB,
+        maxBytes: MAX_ATTACHMENT_BYTES,
         types: {
             "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a",
             "audio/aac": "aac", "audio/ogg": "ogg", "audio/webm": "weba", "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
         },
     },
-    pdf: { folder: "documents", maxBytes: 25 * MB, types: { "application/pdf": "pdf" } },
+    pdf: { folder: "documents", maxBytes: MAX_ATTACHMENT_BYTES, types: { "application/pdf": "pdf" } },
     // Documents and archives: shown as a file card with a download (never rendered inline)
     file: {
         folder: "files",
-        maxBytes: 50 * MB,
+        maxBytes: MAX_ATTACHMENT_BYTES,
         types: {
             "application/zip": "zip",
             "application/x-zip-compressed": "zip",
@@ -87,8 +89,14 @@ const EXTENSION_MIME: Record<string, string> = {
 
 const AVATAR_RULE: KindRule = { folder: "avatar", maxBytes: 5 * MB, types: IMAGE_TYPES };
 
-/** Outer cap for multer; the per-kind limits above are stricter. */
-export const MAX_UPLOAD_BYTES = Math.max(...Object.values(MEDIA_RULES).map((r) => r.maxBytes), AVATAR_RULE.maxBytes);
+/** AES-GCM adds a 16-byte tag; a little headroom for the client's framing. */
+const ENCRYPTION_OVERHEAD_BYTES = 64;
+
+/**
+ * Outer cap for multer; the per-kind limits above are stricter. Includes the encryption overhead:
+ * an attachment exactly at its limit grows by the GCM tag once encrypted and must still be accepted.
+ */
+export const MAX_UPLOAD_BYTES = Math.max(...Object.values(MEDIA_RULES).map((r) => r.maxBytes), AVATAR_RULE.maxBytes) + ENCRYPTION_OVERHEAD_BYTES;
 
 const FOLDER_KIND: Record<string, MediaKind> = { images: "image", videos: "video", audio: "audio", documents: "pdf", files: "file" };
 
@@ -211,9 +219,6 @@ export async function storeUpload(file: Express.Multer.File | undefined, target:
 
 /** Content type of end-to-end encrypted attachments: the server only ever holds ciphertext. */
 export const ENCRYPTED_MIME = "application/octet-stream";
-/** AES-GCM adds a 16-byte tag; a little headroom for the client's framing. */
-const ENCRYPTION_OVERHEAD_BYTES = 64;
-
 /**
  * Store an end-to-end encrypted chat attachment: opaque ciphertext the server can't inspect, so no
  * content sniffing. The client declares only the media kind (visible metadata, used for size limits
